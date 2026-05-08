@@ -3,8 +3,8 @@ name: 📱 ذخیره پیام‌های آخر کانال تلگرام
 on:
   workflow_dispatch:
     inputs:
-      channel_input:
-        description: 'لینک کانال یا نام کاربری (مثال: https://t.me/bbcpersian یا bbcpersian)'
+      channel_username:
+        description: 'نام کاربری کانال تلگرام (بدون @، مثال: bbcpersian)'
         required: true
         type: string
       message_count:
@@ -29,25 +29,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y curl wget html2text jq
 
-      - name: پردازش ورودی و دریافت پیام‌ها
+      - name: دریافت پیام‌های کانال
         run: |
-          INPUT="${{ github.event.inputs.channel_input }}"
+          CHANNEL="${{ github.event.inputs.channel_username }}"
           COUNT="${{ github.event.inputs.message_count }}"
           TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-
-          # استخراج نام کاربری از لینک یا ورودی مستقیم
-          if [[ "$INPUT" =~ t\.me/ ]]; then
-            # اگر لینک کامل است
-            CHANNEL=$(echo "$INPUT" | sed 's|https://t.me/||' | sed 's|/.*||')
-          else
-            # اگر فقط نام کاربری است
-            CHANNEL=$(echo "$INPUT" | sed 's/^@//')
-          fi
-
-          echo "📱 نام کاربری استخراج شده: @$CHANNEL"
-          
           OUTPUT_DIR="telegram_pages/${CHANNEL}_${TIMESTAMP}"
           mkdir -p "$OUTPUT_DIR"
+
+          echo "📱 دریافت پیام‌های کانال: @$CHANNEL"
+          echo "📊 حداکثر تعداد: $COUNT"
 
           # صفحه عمومی تلگرام
           URL="https://t.me/s/$CHANNEL"
@@ -56,19 +47,27 @@ jobs:
           # دانلود صفحه
           curl -L -A "Mozilla/5.0" -o "$OUTPUT_DIR/page.html" "$URL"
 
-          # استخراج پیام‌ها
+          # استخراج پیام‌ها با الگوی ساده
+          # هر پیام در تگ <div class="tgme_widget_message"> قرار دارد
+          
+          # روش 1: استخراج با grep ساده
           grep -oP 'class="tgme_widget_message_text".*?</div>' "$OUTPUT_DIR/page.html" | \
           sed 's/<[^>]*>//g' | \
           head -n "$COUNT" > "$OUTPUT_DIR/messages_raw.txt"
 
+          # روش 2: استخراج بهتر با html2text
           html2text "$OUTPUT_DIR/page.html" > "$OUTPUT_DIR/full_text.txt"
 
-          # ساخت فایل نهایی پیام‌ها
-          echo "📝 پیام‌های کانال @$CHANNEL" > "$OUTPUT_DIR/messages.txt"
+          # جدا کردن پیام‌ها با خط جداکننده
+          echo "📝 پردازش پیام‌ها..." > "$OUTPUT_DIR/messages.txt"
+          echo "================================" >> "$OUTPUT_DIR/messages.txt"
+          echo "کانال: @$CHANNEL" >> "$OUTPUT_DIR/messages.txt"
           echo "تاریخ: $(date)" >> "$OUTPUT_DIR/messages.txt"
+          echo "تعداد نمایش داده شده: $COUNT" >> "$OUTPUT_DIR/messages.txt"
           echo "================================" >> "$OUTPUT_DIR/messages.txt"
           echo "" >> "$OUTPUT_DIR/messages.txt"
 
+          # استخراج متن هر پیام
           grep -A 20 'tgme_widget_message_text' "$OUTPUT_DIR/page.html" | \
           grep -v 'tgme_widget_message_text' | \
           sed 's/<[^>]*>//g' | \
@@ -76,14 +75,19 @@ jobs:
           grep -v '^$' | \
           head -n "$((COUNT * 3))" >> "$OUTPUT_DIR/messages.txt"
 
-          MSG_COUNT=$(grep -c 'tgme_widget_message_text' "$OUTPUT_DIR/page.html" 2>/dev/null || echo "0")
-          echo "✅ تعداد پیام‌های یافت شده: $MSG_COUNT"
+          # آمار
+          MSG_LINES=$(grep -c 'tgme_widget_message_text' "$OUTPUT_DIR/page.html" || echo "0")
+          echo "✅ تعداد پیام‌های یافت شده در صفحه: $MSG_LINES"
 
-          # ساخت README
+          # ذخیره لینک کانال
+          echo "لینک کانال: https://t.me/$CHANNEL" > "$OUTPUT_DIR/info.txt"
+          echo "لینک عمومی: $URL" >> "$OUTPUT_DIR/info.txt"
+          echo "تاریخ ذخیره: $(date)" >> "$OUTPUT_DIR/info.txt"
+
+          # ساخت فایل نهایی
           cat > "$OUTPUT_DIR/README.md" << EOF
 # 📱 پیام‌های کانال تلگرام: @$CHANNEL
 
-**ورودی شما:** $INPUT  
 **تاریخ ذخیره:** $(date)
 
 **لینک کانال:** [https://t.me/$CHANNEL](https://t.me/$CHANNEL)
@@ -102,11 +106,11 @@ jobs:
 
 ---
 
-## ℹ️ نکات
+## ℹ️ اطلاعات
 
-- این فایل از صفحه عمومی \`t.me/s/$CHANNEL\` تهیه شده است
-- فقط پیام‌های عمومی قابل مشاهده هستند
-- حداکثر ۲۰-۳۰ پیام آخر قابل دریافت است
+- این فایل با استفاده از صفحه عمومی تلگرام (t.me/s) تهیه شده است
+- فقط پیام‌های عمومی در دسترس هستند
+- برای دسترسی به پیام‌های بیشتر به API تلگرام نیاز است
 
 ---
 
@@ -119,14 +123,13 @@ EOF
           cd ..
 
           echo "OUTPUT_DIR=$OUTPUT_DIR" >> $GITHUB_ENV
-          echo "MSG_COUNT=$MSG_COUNT" >> $GITHUB_ENV
-          echo "CHANNEL=$CHANNEL" >> $GITHUB_ENV
+          echo "MSG_COUNT=$MSG_LINES" >> $GITHUB_ENV
 
       - name: آپلود به گیت‌هاب
         run: |
           git config user.name "github-actions"
           git config user.email "actions@github.com"
           git add telegram_pages/
-          git commit -m "📱 ذخیره پیام‌های @${{ env.CHANNEL }} - تعداد: ${{ env.MSG_COUNT }}" || echo "هیچ تغییری"
+          git commit -m "📱 ذخیره پیام‌های @${{ github.event.inputs.channel_username }} - تعداد: ${{ env.MSG_COUNT }}" || echo "هیچ تغییری"
           git pull --rebase origin ${{ github.ref_name }}
           git push origin HEAD:${{ github.ref_name }}
